@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import {
   Palette, Plus, RefreshCw, Upload, Loader2, Pencil, Trash2, Link2,
-  User, Tag as TagIcon, Flag, ListChecks,
+  User, Tag as TagIcon, Flag, ListChecks, Paperclip,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -25,6 +25,9 @@ const DESIGNER_NAMES = {
   'daiyuting@foreverdoodle.com': '戴雨婷',
 }
 const DEFAULT_DESIGNER_EMAIL = 'daiyuting@foreverdoodle.com'
+const attachmentBucket = () => supabase.storage.from('design-attachments')
+const localDate = (value) => value ? new Date(value).toLocaleDateString('sv-SE') : ''
+const completionTimestamp = (date) => new Date(date + 'T00:00:00').toISOString()
 
 // 用时：已完成算 开始→完成，进行中算 开始→今天（首日计为第 1 天）；开始日未到则显示「—」
 function durationLabel(r) {
@@ -38,7 +41,7 @@ function durationLabel(r) {
   return r.status === 'done' ? `用时 ${days} 天` : `已 ${days} 天`
 }
 
-const emptyReq = () => ({ id: null, title: '', category: '', brand_id: '', content_type: '', priority: 'normal', status: 'todo', start_date: '', due_date: '', ref_url: '', note: '', assignee_email: '' })
+const emptyReq = () => ({ id: null, title: '', category: '', brand_id: '', content_type: '', priority: 'normal', status: 'todo', start_date: '', due_date: '', completion_date: '', ref_url: '', note: '', assignee_email: '' })
 
 export default function DesignStudio() {
   const { profile } = useAuth()
@@ -106,7 +109,7 @@ export default function DesignStudio() {
 
   function setPlanStage(p, stage) {
     const ds = STAGE_TO_PLAN[stage] || 'pending'
-    patchPlan(p.id, { design_status: ds, design_delivered_at: ds === 'done' ? new Date().toISOString() : null })
+    patchPlan(p.id, { design_status: ds, design_delivered_at: ds === 'done' ? (p.design_delivered_at || new Date().toISOString()) : null })
   }
   // 设计师改「设计交付日」（不动运营发布时间）
   function setPlanDue(p, val) {
@@ -123,7 +126,7 @@ export default function DesignStudio() {
     if (upErr) { alert('上传失败：' + upErr.message); setUploadingId(null); return }
     const { data } = supabase.storage.from('plan-images').getPublicUrl(path)
     // 写入独立的交付图字段，不覆盖运营参考配图（thumbnail_url）
-    await patchPlan(p.id, { design_image_url: data.publicUrl, design_status: 'done', design_delivered_at: new Date().toISOString() })
+    await patchPlan(p.id, { design_image_url: data.publicUrl, design_status: 'done', design_delivered_at: p.design_delivered_at || new Date().toISOString() })
     setUploadingId(null)
   }
 
@@ -137,7 +140,7 @@ export default function DesignStudio() {
       id: r.id, title: r.title || '', category: r.category || '', brand_id: r.brand_id || '',
       content_type: r.content_type || '', priority: r.priority || 'normal', status: r.status || 'todo',
       start_date: r.start_date || '', due_date: r.due_date || '', ref_url: r.ref_url || '', note: r.note || '',
-      assignee_email: r.assignee_email || '',
+      assignee_email: r.assignee_email || '', completion_date: localDate(r.done_at),
     })
     setModalOpen(true)
   }
@@ -150,7 +153,9 @@ export default function DesignStudio() {
       title: form.title.trim(), category: form.category || null, brand_id: form.brand_id || null,
       content_type: form.content_type || null, priority: form.priority, status: form.status,
       start_date: form.start_date || null, due_date: form.due_date || null,
-      done_at: form.status === 'done' ? (orig?.done_at || new Date().toISOString()) : null,
+      done_at: form.completion_date && form.completion_date !== localDate(orig?.done_at)
+        ? completionTimestamp(form.completion_date)
+        : form.status === 'done' ? (orig?.done_at || new Date().toISOString()) : null,
       ref_url: form.ref_url || null, note: form.note || null, updated_at: new Date().toISOString(),
     }
     if (isAdmin) payload.assignee_email = form.assignee_email
@@ -166,11 +171,19 @@ export default function DesignStudio() {
     if (error) { alert('保存失败：' + error.message); return }
     setModalOpen(false); load()
   }
-  async function setReqStage(r, status) {
+  async function setReqStage(r, status, doneAt = status === 'done' ? (r.done_at || new Date().toISOString()) : null) {
     const patch = { status, updated_at: new Date().toISOString() }
-    patch.done_at = status === 'done' ? (r.done_at || new Date().toISOString()) : null
+    patch.done_at = doneAt
     setRequests((prev) => prev.map((x) => (x.id === r.id ? { ...x, ...patch } : x)))
-    await supabase.from('design_requests').update(patch).eq('id', r.id)
+    const { error } = await supabase.from('design_requests').update(patch).eq('id', r.id)
+    if (error) { alert('操作失败：' + error.message); load() }
+  }
+  function setCompletion(row, date) {
+    if (row._src === 'plan') {
+      patchPlan(row.id, { design_status: date ? 'done' : STAGE_TO_PLAN.doing, design_delivered_at: date ? completionTimestamp(date) : null })
+    } else {
+      setReqStage(row.raw, date ? 'done' : 'doing', date ? completionTimestamp(date) : null)
+    }
   }
   async function removeRequest(r) {
     if (!confirm(`删除需求「${r.title}」？`)) return
@@ -200,7 +213,7 @@ export default function DesignStudio() {
         _src: 'plan', id: p.id, raw: p, title: p.title || '未命名', tag: AUTO_TAG,
         designerEmail, designerName: p.designer_name || peopleMap[designerEmail]?.name || DESIGNER_NAMES[designerEmail] || designerEmail.split('@')[0] || '未分配',
         stage: PLAN_TO_STAGE[p.design_status || 'pending'] || 'todo',
-        priority: null, start_date: null, done_at: null, due: deadline,
+        priority: null, start_date: null, done_at: p.design_delivered_at, due: deadline,
         dueOverdue: deadline && new Date(deadline) < new Date() && (p.design_status || 'pending') !== 'done',
       }
     })
@@ -303,7 +316,7 @@ export default function DesignStudio() {
       ) : (
         <Card className="p-0 overflow-hidden">
           <div className="overflow-x-auto">
-            <table className={`w-full ${isAdmin ? 'min-w-[1060px]' : 'min-w-[960px]'} text-sm`}>
+            <table className={`w-full ${isAdmin ? 'min-w-[1300px]' : 'min-w-[1180px]'} text-sm`}>
               <thead>
                 <tr className="border-b border-slate-100 text-left text-xs text-slate-400">
                   <th className="px-4 py-3 font-medium">任务</th>
@@ -311,8 +324,10 @@ export default function DesignStudio() {
                   <th className="px-4 py-3 font-medium">标签</th>
                   <th className="px-4 py-3 font-medium">优先级</th>
                   <th className="px-4 py-3 font-medium">开始 · 用时</th>
-                  <th className="px-4 py-3 font-medium">计划 / 截止</th>
+                  <th className="px-4 py-3 font-medium">计划完成</th>
+                  <th className="px-4 py-3 font-medium">实际完成</th>
                   <th className="px-4 py-3 font-medium">状态</th>
+                  <th className="px-4 py-3 font-medium">附件</th>
                   <th className="px-4 py-3 font-medium text-right">操作</th>
                 </tr>
               </thead>
@@ -321,7 +336,7 @@ export default function DesignStudio() {
                   <TaskRow key={`${row._src}-${row.id}`} row={row} brandMap={brandMap} accountMap={accountMap}
                     isAdmin={isAdmin} uploading={uploadingId === row.id}
                     onPlanStage={setPlanStage} onPlanDue={setPlanDue} onReqStage={setReqStage} onUpload={deliverImage}
-                    onEdit={openEdit} onRemove={removeRequest} />
+                    onCompletion={setCompletion} onEdit={openEdit} onRemove={removeRequest} />
                 ))}
               </tbody>
             </table>
@@ -415,8 +430,14 @@ export default function DesignStudio() {
           <Field label="开始日期">
             <input type="date" className={inputClass} value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} />
           </Field>
-          <Field label="截止日期">
+          <Field label="计划完成日期">
             <input type="date" className={inputClass} value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} />
+          </Field>
+          <Field label="实际完成日期（填写后自动完成）">
+            <input type="date" className={inputClass} value={form.completion_date} onChange={(e) => {
+              const date = e.target.value
+              setForm((prev) => ({ ...prev, completion_date: date, status: date ? 'done' : prev.status === 'done' ? 'doing' : prev.status }))
+            }} />
           </Field>
           <div className="col-span-2">
             <Field label="参考链接"><input className={inputClass} value={form.ref_url} onChange={(e) => setForm({ ...form, ref_url: e.target.value })} placeholder="https://…" /></Field>
@@ -431,7 +452,68 @@ export default function DesignStudio() {
 }
 
 /* ---------------- 任务行 ---------------- */
-function TaskRow({ row, brandMap, accountMap, isAdmin, uploading, onPlanStage, onPlanDue, onReqStage, onUpload, onEdit, onRemove }) {
+function TaskAttachments({ row }) {
+  const [files, setFiles] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const folder = `${row._src}/${row.id}`
+  const fileName = (key) => new TextDecoder().decode(Uint8Array.from(
+    atob(key.slice(37).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))
+
+  async function listFiles() {
+    const { data, error: failure } = await attachmentBucket().list(folder)
+    if (failure) throw failure
+    setFiles(data || [])
+  }
+  async function run(action) {
+    setBusy(true)
+    setError('')
+    try { await action() } catch (failure) {
+      setError(failure.message || '附件操作失败')
+    } finally { setBusy(false) }
+  }
+  async function upload(file) {
+    if (file.size > 50 * 1024 * 1024) throw new Error('单个附件不能超过 50 MB')
+    const bytes = new TextEncoder().encode(file.name)
+    if (bytes.length > 255) throw new Error('文件名太长，请改短后再上传')
+    const encoded = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const { error: failure } = await attachmentBucket().upload(`${folder}/${crypto.randomUUID()}-${encoded}`, file)
+    if (failure) throw failure
+    await listFiles()
+  }
+  async function download(key) {
+    const { data, error: failure } = await attachmentBucket().createSignedUrl(`${folder}/${key}`, 60, { download: fileName(key) })
+    if (failure) throw failure
+    const link = document.createElement('a')
+    link.href = data.signedUrl
+    link.click()
+  }
+  return (
+    <div className="min-w-32 text-xs">
+      <div className="flex items-center gap-2">
+        <label className="inline-flex cursor-pointer items-center gap-1 text-brand-600">
+          <Paperclip size={13} />上传附件
+          <input type="file" aria-label={row.title + '：上传附件'} className="sr-only" disabled={busy}
+            onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) run(() => upload(file)) }} />
+        </label>
+        <button type="button" disabled={busy} className="text-slate-500 hover:underline" onClick={() => files ? setFiles(null) : run(listFiles)}>
+          {files ? '收起' : '查看'}
+        </button>
+        {busy && <Loader2 size={12} className="animate-spin" aria-label="处理中" />}
+      </div>
+      {error && <div role="alert" className="mt-1 max-w-48 text-red-600">{error}</div>}
+      {files?.length === 0 && <div className="mt-1 text-slate-400">暂无附件</div>}
+      {files?.map(({ name }) => (
+        <button key={name} type="button" disabled={busy} title={fileName(name)}
+          onClick={() => run(() => download(name))} className="mt-1 block max-w-48 truncate text-brand-600 hover:underline">
+          {fileName(name)}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function TaskRow({ row, brandMap, accountMap, isAdmin, uploading, onPlanStage, onPlanDue, onReqStage, onUpload, onCompletion, onEdit, onRemove }) {
   const p = row.raw
   const isPlan = row._src === 'plan'
   const brand = brandMap[isPlan ? p.brand_id : p.brand_id]
@@ -485,6 +567,11 @@ function TaskRow({ row, brandMap, accountMap, isAdmin, uploading, onPlanStage, o
           row.due ? <span className={row.dueOverdue ? 'text-red-500' : 'text-slate-600'}>{row.due}</span> : <span className="text-slate-300">—</span>
         )}
       </td>
+      <td className="px-4 py-3">
+        <input type="date" aria-label={row.title + '的实际完成日期'} value={localDate(row.done_at)}
+          onChange={(e) => onCompletion(row, e.target.value)}
+          className="rounded border border-slate-200 px-1.5 py-0.5 text-xs text-slate-600 focus:border-brand-500" />
+      </td>
       {/* 状态 */}
       <td className="px-4 py-3">
         <select value={row.stage}
@@ -493,6 +580,7 @@ function TaskRow({ row, brandMap, accountMap, isAdmin, uploading, onPlanStage, o
           {TASK_STAGES.map((s) => <option key={s} value={s}>{stageMeta(s).label}</option>)}
         </select>
       </td>
+      <td className="px-4 py-3"><TaskAttachments row={row} /></td>
       {/* 操作 */}
       <td className="px-4 py-3">
         <div className="flex justify-end gap-1">
