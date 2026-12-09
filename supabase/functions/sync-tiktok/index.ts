@@ -118,9 +118,17 @@ Deno.serve(async (req) => {
     // from deployment tooling; the browser path still requires an active admin.
     if (bearer !== Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')) {
       const { data: { user } } = await db.auth.getUser(bearer)
-      if (!user) return json({ error: '仅管理员可导入历史帖子' }, 403)
-      const { data: profile } = await db.from('profiles').select('role,disabled_at').eq('id', user.id).maybeSingle()
-      if (profile?.role !== 'admin' || profile.disabled_at) return json({ error: '仅管理员可导入历史帖子' }, 403)
+      if (user) {
+        const { data: profile } = await db.from('profiles').select('role,disabled_at').eq('id', user.id).maybeSingle()
+        if (profile?.role !== 'admin' || profile.disabled_at) return json({ error: '仅管理员可导入历史帖子' }, 403)
+      } else {
+        // Verify service privileges via PostgREST, not by trusting JWT claims.
+        // Ordinary roles have no SELECT grant on this table; no rows or tokens are fetched.
+        const response = await fetch(`${Deno.env.get('SUPABASE_URL')}/rest/v1/tiktok_account_tokens?select=account_id&limit=0`, {
+          method: 'HEAD', headers: { apikey: req.headers.get('apikey') || '', Authorization: `Bearer ${bearer}` },
+        })
+        if (!response.ok) return json({ error: '仅管理员可导入历史帖子' }, 403)
+      }
     }
   }
   let processed = 0, failed = 0, postsUpserted = 0
