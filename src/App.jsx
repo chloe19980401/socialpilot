@@ -14,7 +14,7 @@ import Competitors from './pages/Competitors'
 import Performance from './pages/Performance'
 import MarketingExpenses from './pages/MarketingExpenses'
 import Settings from './pages/Settings'
-import TikTokAccountDashboard from './pages/TikTokAccountDashboard'
+import AccountDashboard from './pages/AccountDashboard'
 
 function Protected({ children }) {
   const { session, loading } = useAuth()
@@ -48,7 +48,8 @@ export default function App() {
       >
         <Route path="/" element={<Home />} />
         <Route path="/brands" element={<Brands />} />
-        <Route path="/brands/tiktok/:accountId" element={<TikTokAccountDashboard />} />
+        <Route path="/brands/accounts/:accountId" element={<AccountDashboard />} />
+        <Route path="/brands/tiktok/:accountId" element={<AccountDashboard />} />
         <Route path="/content" element={<Content />} />
         <Route path="/calendar" element={<Calendar />} />
         <Route path="/schedule" element={<Schedule />} />

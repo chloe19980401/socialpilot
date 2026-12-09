@@ -232,9 +232,7 @@ export default function Brands() {
                               <div className="truncate text-sm text-slate-700">{a.display_name} <span className="text-slate-400">@{a.handle}</span></div>
                             </div>
                             <span className="text-xs text-slate-400">{a.connected ? compactCN(a.followers) + ' 粉丝' : '未同步'}</span>
-                            {isTikTok && a.handle?.trim().replace(/^@/, '').toLowerCase() === 'wonlysecurity' && (
-                              <Link to={`/brands/tiktok/${a.id}`} className="shrink-0 text-sm font-medium text-blue-700 hover:underline">独立看板</Link>
-                            )}
+                            <Link to={`/brands/accounts/${a.id}`} className="shrink-0 text-sm font-medium text-blue-700 hover:underline">独立看板</Link>
                             {canAuthorize && a.connected && <Badge color="green">已授权</Badge>}
                             {isAdmin && isTikTok && (
                               <>

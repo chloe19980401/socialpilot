@@ -107,8 +107,15 @@ export default function Sidebar({ open = false, onClose = () => {} }) {
           {accounts.map((a) => {
             const meta = platformMeta(a.platform)
             const { Icon } = meta
+            const AccountRow = profile?.role === 'designer' ? 'div' : NavLink
+            const rowProps = profile?.role === 'designer'
+              ? { className: 'flex items-center gap-2 rounded-lg px-1 py-1.5' }
+              : {
+                to: `/brands/accounts/${a.id}`, onClick: onClose,
+                className: ({ isActive }) => `flex items-center gap-2 rounded-lg px-1 py-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 ${isActive ? 'bg-blue-50' : 'hover:bg-slate-50'}`,
+              }
             return (
-              <div key={a.id} className="flex items-center gap-2 rounded-lg px-1 py-1.5 hover:bg-slate-50">
+              <AccountRow key={a.id} {...rowProps}>
                 <div className="relative">
                   <div className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-500">
                     <Icon size={16} />
@@ -122,7 +129,7 @@ export default function Sidebar({ open = false, onClose = () => {} }) {
                   <div className="truncate text-xs text-slate-400">@{a.handle}</div>
                 </div>
                 <span className="text-[10px]" style={{ color: meta.color }}>●</span>
-              </div>
+              </AccountRow>
             )
           })}
         </div>
