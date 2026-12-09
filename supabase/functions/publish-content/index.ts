@@ -104,7 +104,10 @@ async function tiktokToken(db: ReturnType<typeof admin>) {
   return refreshed.access_token
 }
 
-async function publishTikTok(plan: Json, _account: Json, db: ReturnType<typeof admin>) {
+async function publishTikTok(plan: Json, account: Json, db: ReturnType<typeof admin>) {
+  if (String(account.handle || '').trim().replace(/^@/, '').toLowerCase() !== 'wonlyglobal') {
+    throw new PublishError('该 TikTok 账号仅支持同步，未开通发布', true)
+  }
   const token = await tiktokToken(db)
   const media = publicAsset(plan, 'TikTok')
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=UTF-8' }

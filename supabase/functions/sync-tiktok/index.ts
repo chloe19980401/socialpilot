@@ -14,14 +14,21 @@
 // 调用：POST { "scope": "accounts" }
 // =============================================================
 import { admin, json, corsHeaders, snapshot, writeLog } from '../_shared/util.ts'
+import { handleOf, LEGACY_HANDLE } from '../_shared/tiktok.ts'
 
 const API = 'https://open.tiktokapis.com/v2'
 const CLIENT_KEY = Deno.env.get('TIKTOK_CLIENT_KEY') ?? ''
 const CLIENT_SECRET = Deno.env.get('TIKTOK_CLIENT_SECRET') ?? ''
 
 // 取一个有效 access_token：优先读表并在过期时续期，否则回退到静态 secret
-async function getToken(db: ReturnType<typeof admin>): Promise<string> {
-  const { data: row } = await db.from('tiktok_tokens').select('*').eq('id', 1).maybeSingle()
+async function getToken(db: ReturnType<typeof admin>, account: { id: string; handle: string }): Promise<string> {
+  const legacy = handleOf(account.handle) === LEGACY_HANDLE
+  const table = legacy ? 'tiktok_tokens' : 'tiktok_account_tokens'
+  const key = legacy ? 'id' : 'account_id'
+  const id = legacy ? 1 : account.id
+  const { data: row, error } = await db.from(table).select('*').eq(key, id).maybeSingle()
+  if (error) throw error
+  if (!legacy && row && row.handle !== handleOf(account.handle)) return ''
   if (row?.access_token) {
     const exp = row.expires_at ? new Date(row.expires_at).getTime() : 0
     if (exp > Date.now() + 60000) return row.access_token
@@ -34,22 +41,23 @@ async function getToken(db: ReturnType<typeof admin>): Promise<string> {
         method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
       })
       const d = await r.json()
-      if (d.access_token) {
+      if (r.ok && d.access_token && (legacy ? (!row.open_id || row.open_id === d.open_id) : row.open_id === d.open_id)) {
         const now = Date.now()
-        await db.from('tiktok_tokens').update({
+        const { data: saved, error: refreshError } = await db.from(table).update({
           access_token: d.access_token,
           refresh_token: d.refresh_token ?? row.refresh_token,
           scope: d.scope ?? row.scope,
           expires_at: new Date(now + Number(d.expires_in || 0) * 1000).toISOString(),
           refresh_expires_at: new Date(now + Number(d.refresh_expires_in || 0) * 1000).toISOString(),
           updated_at: new Date().toISOString(),
-        }).eq('id', 1)
+        }).eq(key, id).eq('refresh_token', row.refresh_token).select(key).maybeSingle()
+        if (refreshError || !saved) throw new Error('授权已变更，请重新同步')
         return d.access_token
       }
     }
-    return row.access_token
+    return legacy ? row.access_token : ''
   }
-  return Deno.env.get('TIKTOK_ACCESS_TOKEN') ?? ''
+  return legacy ? (Deno.env.get('TIKTOK_ACCESS_TOKEN') ?? '') : ''
 }
 
 async function ownStats(TOKEN: string) {
@@ -75,6 +83,7 @@ async function ownVideos(TOKEN: string, maxTotal = 60) {
       body: JSON.stringify(body),
     })
     const d = await r.json()
+    if (!r.ok || (d?.error?.code && d.error.code !== 'ok') || !d?.data) throw new Error('TikTok 视频列表读取失败')
     const batch = d?.data?.videos ?? []
     videos.push(...batch)
     if (!d?.data?.has_more) break
@@ -90,7 +99,7 @@ function tiktokId(url: string): string | null {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
-  const { scope = 'accounts' } = await req.json().catch(() => ({}))
+  const { scope = 'accounts', account_id } = await req.json().catch(() => ({}))
   const db = admin()
   let processed = 0, failed = 0, postsUpserted = 0
   const postErrors: string[] = []
@@ -100,25 +109,29 @@ Deno.serve(async (req) => {
     return json({ platform: 'tiktok', scope, processed: 0, failed: 0, note: '竞品 TikTok 数据无法通过官方接口自动抓取' })
   }
 
-  const TOKEN = await getToken(db)
-  if (!TOKEN) {
-    await writeLog(db, 'tiktok', scope, 'error', 0, 0, '未授权：请先走 TikTok OAuth (tiktok-oauth)')
-    return json({ error: '未授权，请先完成 TikTok OAuth' }, 400)
-  }
-
-  const { data: rows } = await db.from('accounts').select('*').ilike('platform', 'tiktok').limit(1)
-  const row = rows?.[0]
-  if (!row) {
+  const query = db.from('accounts').select('id,brand_id,handle').ilike('platform', 'tiktok')
+  const { data: rows, error: queryError } = await (account_id ? query.eq('id', account_id) : query)
+  if (queryError) return json({ error: '无法读取 TikTok 账号' }, 400)
+  if (!rows?.length) {
     await writeLog(db, 'tiktok', scope, 'error', 0, 0, 'accounts 表里没有 platform=tiktok 的账号')
     return json({ platform: 'tiktok', scope, processed: 0, failed: 0, note: '未找到 TikTok 账号' })
   }
 
+  const legacyCount = account_id
+    ? (await db.from('accounts').select('id,handle').ilike('platform', 'tiktok')).data?.filter((a) => handleOf(a.handle) === LEGACY_HANDLE).length
+    : rows.filter((a) => handleOf(a.handle) === LEGACY_HANDLE).length
+  const skipped: string[] = []
+  for (const row of rows) {
   try {
+    if (handleOf(row.handle) === LEGACY_HANDLE && legacyCount !== 1) throw new Error('旧账号记录不唯一')
+    const TOKEN = await getToken(db, row)
+    if (!TOKEN) { skipped.push(handleOf(row.handle)); continue }
     const s = await ownStats(TOKEN)
     if (s) {
-      await db.from('accounts')
+      const { error: accountError } = await db.from('accounts')
         .update({ followers: s.followers, connected: true, last_synced_at: new Date().toISOString() })
         .eq('id', row.id)
+      if (accountError) throw accountError
       await snapshot(db, 'account', row.id, 'tiktok', s)
       processed++
     } else {
@@ -126,7 +139,8 @@ Deno.serve(async (req) => {
     }
 
     const videos = await ownVideos(TOKEN)
-    const { data: existingPosts } = await db.from('posts').select('id, url, external_id, account_id').ilike('platform', 'tiktok')
+    const { data: existingPosts, error: postsError } = await db.from('posts').select('id, url, external_id, account_id').eq('account_id', row.id).ilike('platform', 'tiktok')
+    if (postsError) throw postsError
     for (const v of videos) {
       const rec = {
         account_id: row.id,
@@ -153,7 +167,7 @@ Deno.serve(async (req) => {
       // when both an imported row and a manually entered URL exist.
       const existing = idMatches[0] || urlMatch
       const { error } = existing
-        ? await db.from('posts').update(rec).eq('id', existing.id)
+        ? await db.from('posts').update(rec).eq('id', existing.id).eq('account_id', row.id)
         : await db.from('posts').upsert(rec, { onConflict: 'account_id,external_id' })
       if (!error) {
         postsUpserted++
@@ -165,8 +179,10 @@ Deno.serve(async (req) => {
   } catch (_e) {
     failed++
   }
+  }
 
+  if (skipped.length === rows.length) return json({ error: '所选 TikTok 尚未授权或授权已过期，请先完成授权', skipped }, 400)
   const message = `posts_upserted=${postsUpserted}${postErrors.length ? `; ${postErrors.slice(0, 3).join(' | ')}` : ''}`
   await writeLog(db, 'tiktok', scope, failed ? 'partial' : 'success', processed, failed, message)
-  return json({ platform: 'tiktok', scope, processed, failed, posts_upserted: postsUpserted, errors: postErrors.slice(0, 5) })
+  return json({ platform: 'tiktok', scope, processed, failed, skipped, posts_upserted: postsUpserted, errors: postErrors.slice(0, 5) })
 })

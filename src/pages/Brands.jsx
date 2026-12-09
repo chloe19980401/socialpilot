@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Globe, RefreshCw, Link2, Plus, Trash2, Link as LinkIcon, CheckCircle2, UserPlus } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import { useAuth } from '../context/AuthContext'
 import { syncAll } from '../lib/sync'
 import { Card, StatCard } from '../components/ui/Card'
 import PageHeader from '../components/ui/PageHeader'
@@ -11,6 +12,9 @@ import { compactCN } from '../lib/format'
 const PLATFORM_KEYS = Object.keys(PLATFORMS)
 
 export default function Brands() {
+  const { profile } = useAuth()
+  const isAdmin = profile?.role === 'admin'
+  const [tiktokBusy, setTiktokBusy] = useState(null)
   const [brands, setBrands] = useState([])
   const [accounts, setAccounts] = useState([])
   const [loading, setLoading] = useState(true)
@@ -20,6 +24,34 @@ export default function Brands() {
   const [accForm, setAccForm] = useState({ platform: 'youtube', profile_url: '', display_name: '' })
   const [syncing, setSyncing] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+
+  async function tiktokAction(account, authorize) {
+    setTiktokBusy(account.id)
+    try {
+      const { data, error } = await supabase.functions.invoke(authorize ? 'tiktok-oauth' : 'sync-tiktok', {
+        body: { account_id: account.id, scope: 'accounts' },
+      })
+      if (error) {
+        const detail = await error.context?.json?.().catch(() => null)
+        throw new Error(detail?.error || error.message)
+      }
+      if (data?.error) throw new Error(data.error)
+      if (authorize) {
+        const target = new URL(data.url)
+        if (target.origin !== 'https://www.tiktok.com' || target.pathname !== '/v2/auth/authorize/') throw new Error('授权地址无效')
+        window.location.assign(target.href)
+      } else {
+        await load()
+        alert(data.failed || !data.processed
+          ? `@${account.handle} 同步未完整完成，请检查同步记录。`
+          : `@${account.handle} 已同步，更新 ${data.posts_upserted || 0} 条帖子。`)
+      }
+    } catch (e) {
+      alert(e.message || 'TikTok 操作失败')
+    } finally {
+      setTiktokBusy(null)
+    }
+  }
 
   async function autoBind() {
     setSyncing(true)
@@ -197,6 +229,14 @@ export default function Brands() {
                               <div className="truncate text-sm text-slate-700">{a.display_name} <span className="text-slate-400">@{a.handle}</span></div>
                             </div>
                             <span className="text-xs text-slate-400">{a.connected ? compactCN(a.followers) + ' 粉丝' : '未同步'}</span>
+                            {isAdmin && a.platform?.toLowerCase() === 'tiktok' && (
+                              <>
+                                {a.handle?.replace(/^@/, '').toLowerCase() !== 'wonlyglobal' && (
+                                  <Button disabled={!!tiktokBusy} onClick={() => tiktokAction(a, true)}>授权 TikTok</Button>
+                                )}
+                                <Button disabled={!!tiktokBusy} onClick={() => tiktokAction(a, false)}>同步此账号</Button>
+                              </>
+                            )}
                             <button onClick={() => removeAccount(a.id)} className="text-slate-300 hover:text-red-500"><Trash2 size={14} /></button>
                           </div>
                         )

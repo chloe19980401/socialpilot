@@ -1,5 +1,15 @@
 # TikTok 接入指南 · 自动授权 + 同步账号帖子
 
+## 多账号版本（待部署）
+
+- 目标：`@wonlyglobal` 保持原授权，新增 `@wonlysecurity` 独立只读授权。下文单账号手工授权是旧版说明，不要用它连接第二个账号。
+- 部署顺序：先应用 `20261209000000_tiktok_account_oauth.sql`；再部署 `publish-content`、`sync-tiktok`、`tiktok-oauth --no-verify-jwt`；最后发布前端。回调路径沿用原配置，发起授权的 POST 由函数验证管理员身份。
+- 先核对 TikTok 应用已获准使用 `user.info.basic,user.info.profile,user.info.stats,video.list`。其中 `user.info.profile` 用于校验用户名；权限不足时不保存连接。
+- 上线后从「品牌管理 → 添加账号」添加 WONLY 的 `@wonlysecurity`，点击该账号的「授权 TikTok」。授权完成后分别点击两条账号旁的「同步此账号」，检查账号指标与导入帖子归属。新账号只读，不开放发布。
+- 不运行旧版手工令牌写入命令，不改旧 OAuth 密钥；不要在验证时用真实发布代替同步验收。
+
+## 旧版单账号说明（仅供参考）
+
 系统的 TikTok 同步已就绪。我已经帮你在 TikTok 开发者后台建好应用并配好了大部分东西,
 Supabase 端也建好了「自动换 token + 自动续期」的整套流程。**剩下的只有几步需要你本人做**
 (填几个必填信息、设两个密钥、用 @wonlyglobal 点一次授权)。
