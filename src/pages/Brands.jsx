@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext'
 import { syncAll } from '../lib/sync'
 import { Card, StatCard } from '../components/ui/Card'
 import PageHeader from '../components/ui/PageHeader'
-import { Button, Modal, Field, inputClass, EmptyState } from '../components/ui/Common'
+import { Badge, Button, Modal, Field, inputClass, EmptyState } from '../components/ui/Common'
 import { platformMeta, PLATFORMS } from '../lib/platforms'
 import { compactCN } from '../lib/format'
 
@@ -222,6 +222,8 @@ export default function Brands() {
                       {acc.map((a) => {
                         const meta = platformMeta(a.platform)
                         const { Icon } = meta
+                        const isTikTok = a.platform?.toLowerCase() === 'tiktok'
+                        const canAuthorize = isAdmin && isTikTok && a.handle?.trim().replace(/^@/, '').toLowerCase() !== 'wonlyglobal'
                         return (
                           <div key={a.id} className="flex items-center gap-2 rounded-lg border border-slate-100 px-2.5 py-1.5">
                             <Icon size={16} style={{ color: meta.color }} />
@@ -229,12 +231,24 @@ export default function Brands() {
                               <div className="truncate text-sm text-slate-700">{a.display_name} <span className="text-slate-400">@{a.handle}</span></div>
                             </div>
                             <span className="text-xs text-slate-400">{a.connected ? compactCN(a.followers) + ' 粉丝' : '未同步'}</span>
-                            {isAdmin && a.platform?.toLowerCase() === 'tiktok' && (
+                            {canAuthorize && a.connected && <Badge color="green">已授权</Badge>}
+                            {isAdmin && isTikTok && (
                               <>
-                                {a.handle?.replace(/^@/, '').toLowerCase() !== 'wonlyglobal' && (
+                                {canAuthorize && !a.connected && (
                                   <Button disabled={!!tiktokBusy} onClick={() => tiktokAction(a, true)}>授权 TikTok</Button>
                                 )}
                                 <Button disabled={!!tiktokBusy} onClick={() => tiktokAction(a, false)}>同步此账号</Button>
+                                {canAuthorize && a.connected && (
+                                  <details className="relative shrink-0 text-xs text-slate-500">
+                                    <summary aria-label={`@${a.handle} 的更多操作`} className="cursor-pointer rounded px-1.5 py-1 hover:bg-slate-100">更多</summary>
+                                    <div className="absolute right-0 z-10 mt-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white p-1 shadow-md">
+                                      <button type="button" disabled={!!tiktokBusy} className="rounded px-3 py-2 hover:bg-slate-100 disabled:opacity-50" onClick={(e) => {
+                                        e.currentTarget.closest('details')?.removeAttribute('open')
+                                        tiktokAction(a, true)
+                                      }}>重新授权</button>
+                                    </div>
+                                  </details>
+                                )}
                               </>
                             )}
                             <button onClick={() => removeAccount(a.id)} className="text-slate-300 hover:text-red-500"><Trash2 size={14} /></button>
