@@ -21,7 +21,7 @@ const CLIENT_KEY = Deno.env.get('TIKTOK_CLIENT_KEY') ?? ''
 const CLIENT_SECRET = Deno.env.get('TIKTOK_CLIENT_SECRET') ?? ''
 
 // 取一个有效 access_token：优先读表并在过期时续期，否则回退到静态 secret
-async function getToken(db: ReturnType<typeof admin>, account: { id: string; handle: string }): Promise<string> {
+async function getToken(db: ReturnType<typeof admin>, account: { id: string; handle: string }, allowRefresh = true): Promise<string> {
   const legacy = handleOf(account.handle) === LEGACY_HANDLE
   const table = legacy ? 'tiktok_tokens' : 'tiktok_account_tokens'
   const key = legacy ? 'id' : 'account_id'
@@ -32,6 +32,7 @@ async function getToken(db: ReturnType<typeof admin>, account: { id: string; han
   if (row?.access_token) {
     const exp = row.expires_at ? new Date(row.expires_at).getTime() : 0
     if (exp > Date.now() + 60000) return row.access_token
+    if (!allowRefresh) return ''
     if (row.refresh_token && CLIENT_KEY && CLIENT_SECRET) {
       const body = new URLSearchParams({
         client_key: CLIENT_KEY, client_secret: CLIENT_SECRET,
@@ -57,7 +58,7 @@ async function getToken(db: ReturnType<typeof admin>, account: { id: string; han
     }
     return legacy ? row.access_token : ''
   }
-  return legacy ? (Deno.env.get('TIKTOK_ACCESS_TOKEN') ?? '') : ''
+  return legacy && allowRefresh ? (Deno.env.get('TIKTOK_ACCESS_TOKEN') ?? '') : ''
 }
 
 async function ownStats(TOKEN: string) {
@@ -70,24 +71,30 @@ async function ownStats(TOKEN: string) {
   return { followers: Number(u.follower_count || 0), likes: Number(u.likes_count || 0), posts_count: Number(u.video_count || 0) }
 }
 
-async function ownVideos(TOKEN: string, maxTotal = 60) {
+async function ownVideoPage(TOKEN: string, cursor?: number) {
   const fields = 'id,title,video_description,cover_image_url,share_url,create_time,view_count,like_count,comment_count,share_count'
+  const r = await fetch(`${API}/video/list/?fields=${fields}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ max_count: 20, ...(cursor == null ? {} : { cursor }) }),
+  })
+  const d = await r.json()
+  if (!r.ok || (d?.error?.code && d.error.code !== 'ok') || !d?.data) throw new Error('TikTok 视频列表读取失败')
+  const hasMore = d.data.has_more === true
+  if (hasMore && (!Number.isSafeInteger(d.data.cursor) || d.data.cursor < 0 || d.data.cursor === cursor)) {
+    throw new Error('TikTok 返回无效分页游标')
+  }
+  return { videos: d.data.videos ?? [], hasMore, nextCursor: hasMore ? d.data.cursor : null }
+}
+
+async function ownVideos(TOKEN: string, maxTotal = 60) {
   const videos: any[] = []
   let cursor: number | undefined
   for (let i = 0; i < 10 && videos.length < maxTotal; i++) {
-    const body: Record<string, unknown> = { max_count: 20 }
-    if (cursor) body.cursor = cursor
-    const r = await fetch(`${API}/video/list/?fields=${fields}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    const d = await r.json()
-    if (!r.ok || (d?.error?.code && d.error.code !== 'ok') || !d?.data) throw new Error('TikTok 视频列表读取失败')
-    const batch = d?.data?.videos ?? []
-    videos.push(...batch)
-    if (!d?.data?.has_more) break
-    cursor = d?.data?.cursor
+    const page = await ownVideoPage(TOKEN, cursor)
+    videos.push(...page.videos)
+    if (!page.hasMore) break
+    cursor = page.nextCursor
   }
   return videos.slice(0, maxTotal)
 }
@@ -99,9 +106,25 @@ function tiktokId(url: string): string | null {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
-  const { scope = 'accounts', account_id } = await req.json().catch(() => ({}))
+  const { scope = 'accounts', account_id, import_history, cursor } = await req.json().catch(() => ({}))
   const db = admin()
+  const history = import_history === true
+  if (history) {
+    if (scope !== 'accounts' || typeof account_id !== 'string' ||
+      (cursor != null && (!Number.isSafeInteger(cursor) || cursor < 0))) return json({ error: '导入账号或分页参数无效' }, 400)
+    const bearer = req.headers.get('Authorization')?.match(/^Bearer (.+)$/i)?.[1]
+    if (!bearer) return json({ error: '仅管理员可导入历史帖子' }, 403)
+    // Project service role can run the same authorized one-account backfill
+    // from deployment tooling; the browser path still requires an active admin.
+    if (bearer !== Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')) {
+      const { data: { user } } = await db.auth.getUser(bearer)
+      if (!user) return json({ error: '仅管理员可导入历史帖子' }, 403)
+      const { data: profile } = await db.from('profiles').select('role,disabled_at').eq('id', user.id).maybeSingle()
+      if (profile?.role !== 'admin' || profile.disabled_at) return json({ error: '仅管理员可导入历史帖子' }, 403)
+    }
+  }
   let processed = 0, failed = 0, postsUpserted = 0
+  let historyPage: { hasMore: boolean; nextCursor: number | null } | null = null
   const postErrors: string[] = []
 
   if (scope === 'competitors') {
@@ -124,9 +147,9 @@ Deno.serve(async (req) => {
   for (const row of rows) {
   try {
     if (handleOf(row.handle) === LEGACY_HANDLE && legacyCount !== 1) throw new Error('旧账号记录不唯一')
-    const TOKEN = await getToken(db, row)
+    const TOKEN = await getToken(db, row, !history)
     if (!TOKEN) { skipped.push(handleOf(row.handle)); continue }
-    const s = await ownStats(TOKEN)
+    const s = history && cursor != null ? null : await ownStats(TOKEN)
     if (s) {
       const { error: accountError } = await db.from('accounts')
         .update({ followers: s.followers, connected: true, last_synced_at: new Date().toISOString() })
@@ -134,11 +157,13 @@ Deno.serve(async (req) => {
       if (accountError) throw accountError
       await snapshot(db, 'account', row.id, 'tiktok', s)
       processed++
-    } else {
+    } else if (!history || cursor == null) {
       failed++
     }
 
-    const videos = await ownVideos(TOKEN)
+    const page = history ? await ownVideoPage(TOKEN, cursor ?? undefined) : null
+    if (page) historyPage = page
+    const videos = page ? page.videos : await ownVideos(TOKEN)
     const { data: existingPosts, error: postsError } = await db.from('posts').select('id, url, external_id, account_id').eq('account_id', row.id).ilike('platform', 'tiktok')
     if (postsError) throw postsError
     for (const v of videos) {
@@ -184,5 +209,6 @@ Deno.serve(async (req) => {
   if (skipped.length === rows.length) return json({ error: '所选 TikTok 尚未授权或授权已过期，请先完成授权', skipped }, 400)
   const message = `posts_upserted=${postsUpserted}${postErrors.length ? `; ${postErrors.slice(0, 3).join(' | ')}` : ''}`
   await writeLog(db, 'tiktok', scope, failed ? 'partial' : 'success', processed, failed, message)
-  return json({ platform: 'tiktok', scope, processed, failed, skipped, posts_upserted: postsUpserted, errors: postErrors.slice(0, 5) })
+  return json({ platform: 'tiktok', scope, processed, failed, skipped, posts_upserted: postsUpserted, errors: postErrors.slice(0, 5),
+    ...(history ? { has_more: historyPage?.hasMore ?? false, next_cursor: historyPage?.nextCursor ?? null } : {}) })
 })
