@@ -15,6 +15,14 @@ const number = (n) => n == null ? '—' : compactCN(n)
 const date = (d) => d ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(d)) : '—'
 const PAGE_SIZE = 25
 
+function PostMetric({ post, metric, facebook }) {
+  if (!facebook || post.metric_status?.[metric] === 'read') return number(post[metric])
+  const status = post.metric_status?.[metric]
+  const reason = status === '10' ? 'Meta 权限不足' : status === '100' ? 'Meta 不支持此对象或字段'
+    : status ? 'Meta 未返回此指标' : '尚未核验此指标'
+  return <span className="text-slate-400" title={reason} aria-label={reason}>—</span>
+}
+
 function PostCover({ url }) {
   const src = safeWebUrl(url)
   const [broken, setBroken] = useState(false)
@@ -54,7 +62,7 @@ function AccountDashboardContent({ isAdmin }) {
           supabase.from('metric_snapshots').select('captured_at,followers,likes,posts_count')
             .eq('subject_type', 'account').eq('subject_id', accountId)
             .order('captured_at', { ascending: false }).limit(30),
-          supabase.from('posts').select('id,title,published_at,views,likes,comments,shares,url,thumbnail_url', { count: 'exact' })
+          supabase.from('posts').select(`id,title,published_at,views,likes,comments,shares,url,thumbnail_url${account.data.platform?.toLowerCase() === 'facebook' ? ',metric_status' : ''}`, { count: 'exact' })
             .eq('account_id', accountId)
             .order('published_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false })
             .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1),
@@ -137,6 +145,7 @@ function AccountDashboardContent({ isAdmin }) {
             )}
           </div>
           {importStatus && <p role="status" className={`mb-3 text-sm ${importStatus.error ? 'text-red-700' : 'text-green-700'}`}>{importStatus.message}</p>}
+          {account.platform?.toLowerCase() === 'facebook' && <p className="mb-3 text-xs text-slate-500">— 表示未核验、权限不足或 Meta 未返回数值，不等于 0；悬停可查看原因。</p>}
           {data.posts.length ? <div className="overflow-x-auto">
             <table className="w-full min-w-[660px] text-left text-sm">
               <thead><tr>{['帖子', '发布时间', '观看', '点赞', '评论', '分享'].map((h) => <th key={h} className="whitespace-nowrap p-2">{h}</th>)}</tr></thead>
@@ -148,7 +157,10 @@ function AccountDashboardContent({ isAdmin }) {
                     {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-3 text-blue-700 hover:underline">{content}<ExternalLink size={14} className="shrink-0" /></a>
                       : <div className="flex items-center gap-3">{content}<span className="shrink-0 text-xs text-slate-400">无原帖链接</span></div>}
                   </td>
-                  {[date(p.published_at), number(p.views), number(p.likes), number(p.comments), number(p.shares)].map((value, i) => <td key={i} className="whitespace-nowrap p-2">{value}</td>)}
+                  <td className="whitespace-nowrap p-2">{date(p.published_at)}</td>
+                  {['views', 'likes', 'comments', 'shares'].map((metric) => <td key={metric} className="whitespace-nowrap p-2">
+                    <PostMetric post={p} metric={metric} facebook={account.platform?.toLowerCase() === 'facebook'} />
+                  </td>)}
                 </tr>
               })}</tbody>
             </table>
