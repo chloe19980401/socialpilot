@@ -126,8 +126,9 @@ function AccountDashboardContent({ isAdmin }) {
         <div className="grid gap-3 sm:grid-cols-3">
           <StatCard icon={<Users size={20} />} label="粉丝" value={number(account.last_synced_at ? account.followers : null)} />
           <StatCard icon={<Heart size={20} />} label="账号累计获赞" value={number(metrics?.likes)} />
-          <StatCard icon={<FileVideo size={20} />} label="平台返回的帖子数" value={number(metrics?.posts_count)} />
+          <StatCard icon={<FileVideo size={20} />} label={`${platform.label} 帖子数（最近同步）`} value={number(metrics?.posts_count)} />
         </div>
+        <p className="text-xs text-slate-500">平台帖子数来自最近一次统计快照；下方是 SocialPilot 累计导入的帖子，两个数字可能不同。</p>
         <Card>
           <h2 className="mb-4 font-semibold">最近 30 个快照 · 粉丝趋势</h2>
           {data.snapshots.length ? <ResponsiveContainer width="100%" height={240}>
@@ -139,7 +140,7 @@ function AccountDashboardContent({ isAdmin }) {
         </Card>
         <Card>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold">全部已导入帖子（{data.total} 条）</h2>
+            <h2 className="font-semibold">累计已导入帖子（{data.total} 条）</h2>
             {isAdmin && account.platform?.toLowerCase() === 'tiktok' && (
               <Button disabled={importing || !account.connected} onClick={importHistory}>{importing ? '正在分批导入…' : '导入全部公开 TikTok 帖子'}</Button>
             )}
