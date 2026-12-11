@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
-import { Activity, ExternalLink, FileVideo, Heart, ImageOff, RefreshCw, Users } from 'lucide-react'
+import { Activity, Clock, ExternalLink, FileVideo, Heart, ImageOff, RefreshCw, Users } from 'lucide-react'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { supabase } from '../lib/supabase'
 import { Button, EmptyState } from '../components/ui/Common'
@@ -14,6 +14,27 @@ import { safeWebUrl } from '../lib/accountPostLinks.mjs'
 const number = (n) => n == null ? '—' : compactCN(n)
 const date = (d) => d ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(d)) : '—'
 const PAGE_SIZE = 25
+const nairobiTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Africa/Nairobi', dateStyle: 'medium', timeStyle: 'medium', hourCycle: 'h23',
+})
+
+function NairobiClock() {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const tick = () => setNow(new Date())
+    const timer = window.setInterval(tick, 1000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [])
+  return <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-900">
+    <Clock size={16} aria-hidden="true" />
+    <span>内罗毕实时 · 东非时间（UTC+3）</span>
+    <time className="font-semibold tabular-nums" dateTime={now.toISOString()}>{nairobiTime.format(now)}</time>
+  </div>
+}
 
 function PostMetric({ post, metric, facebook }) {
   if (!facebook || post.metric_status?.[metric] === 'read') return number(post[metric])
@@ -122,7 +143,10 @@ function AccountDashboardContent({ isAdmin }) {
     {!data ? <p className="py-12 text-center text-slate-500">加载中…</p>
       : !account ? <Card><EmptyState title={data.error ? '读取失败，请刷新重试' : '找不到这个社媒账号'} /></Card>
       : <>
-        <p className="text-sm text-slate-500">@{account.handle} · {account.connected ? '已连接' : '未连接'} · 最后同步：{date(account.last_synced_at)}</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-slate-500">@{account.handle} · {account.connected ? '已连接' : '未连接'} · 最后同步：{date(account.last_synced_at)}</p>
+          {account.platform?.toLowerCase() === 'tiktok' && account.handle?.toLowerCase().replace(/^@/, '') === 'wonlysecurity' && <NairobiClock />}
+        </div>
         <div className="grid gap-3 sm:grid-cols-3">
           <StatCard icon={<Users size={20} />} label="粉丝" value={number(account.last_synced_at ? account.followers : null)} />
           <StatCard icon={<Heart size={20} />} label="账号累计获赞" value={number(metrics?.likes)} />
